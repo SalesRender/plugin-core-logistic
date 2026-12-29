@@ -23,18 +23,31 @@ A single logistic plugin operates in **one mode** determined by its class in `In
 ## Installation
 
 ```bash
-composer require salesrender/plugin-core-logistic
+composer require "salesrender/plugin-core-logistic:^1.0"
 ```
 
 ### Requirements
 
-- PHP >= 7.4
-- ext-json
-- `salesrender/plugin-core` ^0.4.0
-- `salesrender/plugin-core-geocoder` ^0.3.0
-- `salesrender/plugin-component-logistic` ^2.1.0
-- `salesrender/plugin-component-purpose` ^2.0
+- PHP >= 8.4
+- `ext-json`, `ext-intl`, `ext-sqlite3`
+- `ext-pdo_sqlite` for the example and tests
+- `salesrender/plugin-core` ^1.0
+- `salesrender/plugin-core-geocoder` ^1.0
+- `salesrender/plugin-component-logistic` ^3.1
+- `salesrender/plugin-component-purpose` ^3.0
 - `xakepehok/array-to-uuid-helper` ^0.1.0
+
+### Upgrading from 0.10.x
+
+Use PHP 8.4 or newer. Update any direct dependencies to the versions above. Status notification indexes
+from 0.10.3 require `plugin-component-logistic` 3.1 or later in the 3.x series. Existing statuses without
+an index remain readable. For Medoo 2, replace `database_file` with `database` and use a string path.
+In custom handlers, use `$batch->getToken()->getBackendUri()` and `getCompanyId()` for the endpoint.
+Serialize JWTs with `->toString()`.
+
+Run the package tests with `composer install` and `vendor/bin/phpunit` in the repository root.
+With Docker, run `docker compose -f tests/docker-compose.yml run --rm php-cli composer install`
+and then `docker compose -f tests/docker-compose.yml run --rm php-cli vendor/bin/phpunit`.
 
 ## Architecture
 
@@ -108,18 +121,25 @@ Create `composer.json`:
     }
   },
   "require": {
-    "php": "^7.4.0",
+    "php": ">=8.4",
     "ext-json": "*",
-    "salesrender/plugin-core-logistic": "^0.7.0"
+    "ext-pdo_sqlite": "*",
+    "salesrender/plugin-core-logistic": "^1.0"
   }
 }
 ```
 
 ```bash
+mkdir -p db public runtime src
 composer install
 ```
 
 ### Step 2: Bootstrap Configuration
+
+Implement `SettingsForm`, `Batch_1` and `WaybillForm` in your plugin as subclasses of `SalesRender\Plugin\Components\Form\Form`.
+Use the namespaces in the imports below. The package also includes `bootstrap.example.php` for both plugin modes.
+For fulfillment, select `CLASS_FULFILLMENT` and supply the binding, sync and removal handlers.
+
 
 Create `bootstrap.php`. This example shows a **shipping** plugin:
 
@@ -147,12 +167,11 @@ use YourVendor\Plugin\Logistic\YourProvider\Settings\SettingsForm;
 use YourVendor\Plugin\Logistic\YourProvider\Waybill\WaybillForm;
 use YourVendor\Plugin\Logistic\YourProvider\Waybill\WaybillHandler;
 use Medoo\Medoo;
-use XAKEPEHOK\Path\Path;
 
 # 1. Configure DB
 Connector::config(new Medoo([
-    'database_type' => 'sqlite',
-    'database_file' => Path::root()->down('db/database.db')
+    'type' => 'sqlite',
+    'database' => __DIR__ . '/db/database.db',
 ]));
 
 # 2. Set default language
@@ -251,17 +270,17 @@ class WaybillHandler implements WaybillHandlerInterface
         );
 
         // Optionally return updated address
-        $address = new WaybillAddress(
-            $data->get('address.field.0'),
-            new Address(
-                (string) $data->get('address.region'),
-                (string) $data->get('address.city'),
-                (string) $data->get('address.address_1'),
-                (string) $data->get('address.address_2'),
-                (string) $data->get('address.postcode'),
-                (string) $data->get('address.countryCode.0')
-            )
-        );
+        $address = null;
+        if ($field = $data->get('address.field.0')) {
+            $address = new WaybillAddress($field, new Address(
+                region: (string) $data->get('address.region'),
+                city: (string) $data->get('address.city'),
+                address_1: (string) $data->get('address.address_1'),
+                address_2: (string) $data->get('address.address_2'),
+                postcode: (string) $data->get('address.postcode'),
+                countryCode: $data->get('address.countryCode.0')
+            ));
+        }
 
         return new WaybillResponse($logistic, $address);
     }
@@ -270,7 +289,7 @@ class WaybillHandler implements WaybillHandlerInterface
 
 #### 3b. BatchShippingHandler
 
-Extend the abstract `BatchShippingHandler` to implement the batch shipping workflow:
+This example takes prepared orders keyed by order ID from `arguments.orders` in the batch preparation request. In a provider integration, fetch and lock the orders and prepare their waybills before calling `addOrders()`.
 
 ```php
 <?php
@@ -278,27 +297,28 @@ Extend the abstract `BatchShippingHandler` to implement the batch shipping workf
 namespace YourVendor\Plugin\Logistic\YourProvider\Batch;
 
 use SalesRender\Plugin\Components\Batch\Batch;
-use SalesRender\Plugin\Components\Batch\Process\Error;
 use SalesRender\Plugin\Components\Batch\Process\Process;
-use SalesRender\Plugin\Core\Logistic\Components\BatchShippingHandler;
+use SalesRender\Plugin\Core\Logistic\Components\BatchShippingHandler as BaseShippingHandler;
 
-class BatchShippingHandler extends \SalesRender\Plugin\Core\Logistic\Components\BatchShippingHandler
+class BatchShippingHandler extends BaseShippingHandler
 {
-    public function __invoke(Process $process, Batch $batch)
+    public function __invoke(Process $process, Batch $batch): void
     {
-        // 1. Create a shipping in SalesRender
-        $shippingId = $this->createShipping($batch);
-
-        // 2. Iterate over orders, lock them, prepare data
-        // 3. Add orders to the shipping
-        $this->addOrders($batch, $shippingId, $ordersData);
-
-        // 4. Mark shipping as exported
-        $this->markAsExported($batch, $shippingId, $ordersCount);
-
-        // On failure:
-        // $this->markAsFailed($batch, $shippingId);
-
+        $orders = $batch->getArguments()['orders'] ?? [];
+        $process->initialize(count($orders));
+        if ($orders !== []) {
+            $shippingId = (string) $this->createShipping($batch);
+            try {
+                $this->addOrders($batch, $shippingId, $orders);
+                $this->markAsExported($batch, $shippingId, count($orders));
+            } catch (\Throwable $error) {
+                $this->markAsFailed($batch, $shippingId);
+                throw $error;
+            }
+            foreach ($orders as $order) {
+                $process->handle();
+            }
+        }
         $process->finish(true);
         $process->save();
     }
@@ -345,7 +365,6 @@ class CancelAction extends ShippingCancelAction
 
 namespace YourVendor\Plugin\Logistic\YourProvider\Actions;
 
-use SalesRender\Plugin\Core\Logistic\Components\Actions\Shipping\RemoveOrdersAction;
 use Slim\Http\Response;
 use Slim\Http\ServerRequest;
 
@@ -384,7 +403,6 @@ $application->run();
 use SalesRender\Plugin\Core\Logistic\Factories\ConsoleAppFactory;
 
 require __DIR__ . '/vendor/autoload.php';
-require __DIR__ . '/bootstrap.php';
 
 $factory = new ConsoleAppFactory();
 $application = $factory->build();
@@ -393,9 +411,18 @@ $application->run();
 
 ### Step 5: Deploy
 
-1. Point the web server document root to `public/`
-2. Ensure the `db/` directory is writable for SQLite storage
-3. Set up a cron job: `* * * * * php /path/to/console.php cron`
+Create `.env` in the project root and set the public URL of your plugin.
+
+```env
+LV_PLUGIN_DEBUG=0
+LV_PLUGIN_PHP_BINARY=php
+LV_PLUGIN_QUEUE_LIMIT=1
+LV_PLUGIN_SELF_URI=https://my-plugin.example.com/
+```
+
+1. Point the web server at `public/` and place the 128×128 plugin icon in `public/icon.png`.
+2. Make `db/` and `runtime/` writable and run `php console.php db:create-tables`.
+3. Add `* * * * * php /path/to/console.php cron:run` to crontab.
 
 ## HTTP Routes
 
@@ -403,16 +430,18 @@ $application->run();
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/protected/info` | Plugin information |
-| POST | `/protected/settings` | Get/save settings |
-| POST | `/protected/registration` | Plugin registration |
+| GET | `/info` | Plugin information |
+| PUT | `/registration` | Plugin registration |
+| GET | `/protected/forms/settings` | Settings form |
+| GET, PUT | `/protected/data/settings` | Read or save settings |
+| POST | `/protected/geocoder/handle` | Geocoding |
 
 ### Waybill
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/protected/forms/waybill` | Get the waybill form definition |
-| POST | `/protected/forms/waybill` | Submit waybill form data |
+| PUT | `/protected/data/waybill` | Submit waybill form data |
 
 The waybill endpoint validates the form data via the registered `WaybillContainer` form, then calls the `WaybillHandlerInterface` implementation. The response includes a signed JWT token for the logistic data, the address, waybill details, and the initial status.
 
@@ -428,8 +457,11 @@ The `trackNumber` parameter must match the pattern `[A-z\d\-_]{6,36}`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/protected/batch/{number}` | Get batch form definition |
-| POST | `/protected/batch/handle` | Execute batch processing |
+| POST | `/protected/batch/prepare` | Prepare a batch |
+| GET | `/protected/forms/batch/{number}` | Get a batch form |
+| PUT | `/protected/data/batch/{number}` | Save options |
+| POST | `/protected/batch/run` | Start batch processing |
+| GET | `/process?id={id}` | Get process status |
 
 ### Special Request Routes
 
@@ -437,22 +469,23 @@ The `trackNumber` parameter must match the pattern `[A-z\d\-_]{6,36}`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/protected/special-request/shippingCancel` | Cancel a shipping |
-| POST | `/protected/special-request/removeOrders` | Remove orders from a shipping |
+| POST | `/special/shippingCancel` | Cancel a shipping |
+| POST | `/special/removeOrders` | Remove orders from a shipping |
 
 **Fulfillment mode:**
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/protected/special-request/ffSync` | Sync an order with the fulfillment system |
+| POST | `/special/ffSync` | Sync an order with the fulfillment system |
 
 ## CLI Commands
 
 | Command | Description |
 |---------|-------------|
-| `cron` | Run scheduled cron tasks |
-| `special-request:send` | Process queued special requests |
-| `db:migrate` | Run database migrations |
+| `cron:run` | Run scheduled cron tasks |
+| `specialRequest:queue` | Process queued special requests |
+| `db:create-tables` | Create database tables |
+| `batch:queue` | Process the batch queue |
 | `batch:handle` | Execute batch processing (internal) |
 | `fulfillment:sync {selectWithinHours} [-o\|--outdatedOnly]` | Sync fulfillment bindings |
 
@@ -795,10 +828,10 @@ The example demonstrates a **shipping** plugin with:
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| [`salesrender/plugin-core`](https://github.com/SalesRender/plugin-core) | ^0.4.0 | Base plugin framework |
-| [`salesrender/plugin-core-geocoder`](https://github.com/SalesRender/plugin-core-geocoder) | ^0.3.0 | Geocoding support |
-| [`salesrender/plugin-component-logistic`](https://github.com/SalesRender/plugin-component-logistic) | ^2.1.0 | Logistic data models (Waybill, LogisticStatus with sequential status `index`, Logistic, etc.) |
-| [`salesrender/plugin-component-purpose`](https://github.com/SalesRender/plugin-component-purpose) | ^2.0 | Plugin type definitions (`LogisticPluginClass`) |
+| [`salesrender/plugin-core`](https://github.com/SalesRender/plugin-core) | ^1.0 | Base plugin framework |
+| [`salesrender/plugin-core-geocoder`](https://github.com/SalesRender/plugin-core-geocoder) | ^1.0 | Geocoding support |
+| [`salesrender/plugin-component-logistic`](https://github.com/SalesRender/plugin-component-logistic) | ^3.1 | Logistic data models (Waybill, LogisticStatus with sequential status `index`, Logistic, etc.) |
+| [`salesrender/plugin-component-purpose`](https://github.com/SalesRender/plugin-component-purpose) | ^3.0 | Plugin type definitions (`LogisticPluginClass`) |
 | `xakepehok/array-to-uuid-helper` | ^0.1.0 | UUID generation from arrays (for binding change detection) |
 
 ## See Also

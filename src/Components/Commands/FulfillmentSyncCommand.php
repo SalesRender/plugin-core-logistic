@@ -37,7 +37,7 @@ class FulfillmentSyncCommand extends MutexCommand
         );
     }
 
-    protected function execute(InputInterface $input, OutputInterface $output)
+    protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $hours = (int)$input->getArgument('selectWithinHours');
         $time = time() - ($hours * 60 * 60);

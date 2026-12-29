@@ -1,10 +1,10 @@
 services:
   php-cli:
     build:
-      context: "docker"
+      context: "../docker"
       dockerfile: php-cli.docker
     volumes:
-      - ./:/app
+      - ../:/app
     environment:
       PHP_IDE_CONFIG: "serverName=plugin.core-logistic"
       XDEBUG_CONFIG: "remote_host=host.docker.internal remote_enable=1 remote_autostart=1"

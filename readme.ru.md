@@ -23,18 +23,31 @@
 ## Установка
 
 ```bash
-composer require salesrender/plugin-core-logistic
+composer require "salesrender/plugin-core-logistic:^1.0"
 ```
 
 ### Требования
 
-- PHP >= 7.4
-- ext-json
-- `salesrender/plugin-core` ^0.4.0
-- `salesrender/plugin-core-geocoder` ^0.3.0
-- `salesrender/plugin-component-logistic` ^2.1.0
-- `salesrender/plugin-component-purpose` ^2.0
+- PHP >= 8.4
+- `ext-json`, `ext-intl`, `ext-sqlite3`
+- `ext-pdo_sqlite` для примера и тестов
+- `salesrender/plugin-core` ^1.0
+- `salesrender/plugin-core-geocoder` ^1.0
+- `salesrender/plugin-component-logistic` ^3.1
+- `salesrender/plugin-component-purpose` ^3.0
 - `xakepehok/array-to-uuid-helper` ^0.1.0
+
+### Переход с 0.10.x
+
+Установите PHP 8.4 или новее. Для прямых зависимостей используйте версии из списка выше. Для индексов
+уведомлений из 0.10.3 требуется `plugin-component-logistic` версии 3.1 или новее в ветке 3.x. Старые статусы
+без индекса по-прежнему читаются. Для Medoo 2 замените `database_file` на `database` и передайте путь строкой.
+В собственных обработчиках получайте адрес бэкенда и ID компании через `$batch->getToken()->getBackendUri()`
+и `getCompanyId()`. Для преобразования JWT в строку используйте `->toString()`.
+
+Для запуска тестов пакета выполните `composer install` и `vendor/bin/phpunit` в корне репозитория.
+В Docker выполните `docker compose -f tests/docker-compose.yml run --rm php-cli composer install`,
+затем `docker compose -f tests/docker-compose.yml run --rm php-cli vendor/bin/phpunit`.
 
 ## Архитектура
 
@@ -108,18 +121,25 @@ composer require salesrender/plugin-core-logistic
     }
   },
   "require": {
-    "php": "^7.4.0",
+    "php": ">=8.4",
     "ext-json": "*",
-    "salesrender/plugin-core-logistic": "^0.7.0"
+    "ext-pdo_sqlite": "*",
+    "salesrender/plugin-core-logistic": "^1.0"
   }
 }
 ```
 
 ```bash
+mkdir -p db public runtime src
 composer install
 ```
 
 ### Шаг 2: Конфигурация bootstrap
+
+Создайте в плагине классы `SettingsForm`, `Batch_1` и `WaybillForm` на основе `SalesRender\Plugin\Components\Form\Form`.
+Пространства имён указаны в импортах ниже. Файл `bootstrap.example.php` содержит пример настройки обоих режимов.
+Для фулфилмента выберите `CLASS_FULFILLMENT` и реализуйте обработчики привязки, синхронизации и удаления.
+
 
 Создайте `bootstrap.php`. Этот пример показывает плагин **доставки (shipping)**:
 
@@ -147,12 +167,11 @@ use YourVendor\Plugin\Logistic\YourProvider\Settings\SettingsForm;
 use YourVendor\Plugin\Logistic\YourProvider\Waybill\WaybillForm;
 use YourVendor\Plugin\Logistic\YourProvider\Waybill\WaybillHandler;
 use Medoo\Medoo;
-use XAKEPEHOK\Path\Path;
 
 # 1. Настройка БД
 Connector::config(new Medoo([
-    'database_type' => 'sqlite',
-    'database_file' => Path::root()->down('db/database.db')
+    'type' => 'sqlite',
+    'database' => __DIR__ . '/db/database.db',
 ]));
 
 # 2. Установка языка по умолчанию
@@ -251,17 +270,17 @@ class WaybillHandler implements WaybillHandlerInterface
         );
 
         // Опционально возвращаем обновлённый адрес
-        $address = new WaybillAddress(
-            $data->get('address.field.0'),
-            new Address(
-                (string) $data->get('address.region'),
-                (string) $data->get('address.city'),
-                (string) $data->get('address.address_1'),
-                (string) $data->get('address.address_2'),
-                (string) $data->get('address.postcode'),
-                (string) $data->get('address.countryCode.0')
-            )
-        );
+        $address = null;
+        if ($field = $data->get('address.field.0')) {
+            $address = new WaybillAddress($field, new Address(
+                region: (string) $data->get('address.region'),
+                city: (string) $data->get('address.city'),
+                address_1: (string) $data->get('address.address_1'),
+                address_2: (string) $data->get('address.address_2'),
+                postcode: (string) $data->get('address.postcode'),
+                countryCode: $data->get('address.countryCode.0')
+            ));
+        }
 
         return new WaybillResponse($logistic, $address);
     }
@@ -270,7 +289,7 @@ class WaybillHandler implements WaybillHandlerInterface
 
 #### 3b. BatchShippingHandler
 
-Наследуйте абстрактный `BatchShippingHandler` для реализации пакетной обработки отгрузок:
+Пример берёт подготовленные заказы из `arguments.orders` запроса на подготовку пакета. Ключи массива — ID заказов. В интеграции с перевозчиком перед вызовом `addOrders()` получите и заблокируйте заказы, затем подготовьте накладные.
 
 ```php
 <?php
@@ -278,26 +297,28 @@ class WaybillHandler implements WaybillHandlerInterface
 namespace YourVendor\Plugin\Logistic\YourProvider\Batch;
 
 use SalesRender\Plugin\Components\Batch\Batch;
-use SalesRender\Plugin\Components\Batch\Process\Error;
 use SalesRender\Plugin\Components\Batch\Process\Process;
+use SalesRender\Plugin\Core\Logistic\Components\BatchShippingHandler as BaseShippingHandler;
 
-class BatchShippingHandler extends \SalesRender\Plugin\Core\Logistic\Components\BatchShippingHandler
+class BatchShippingHandler extends BaseShippingHandler
 {
-    public function __invoke(Process $process, Batch $batch)
+    public function __invoke(Process $process, Batch $batch): void
     {
-        // 1. Создание отгрузки в SalesRender
-        $shippingId = $this->createShipping($batch);
-
-        // 2. Итерация по заказам, блокировка, подготовка данных
-        // 3. Добавление заказов в отгрузку
-        $this->addOrders($batch, $shippingId, $ordersData);
-
-        // 4. Отметка отгрузки как экспортированной
-        $this->markAsExported($batch, $shippingId, $ordersCount);
-
-        // При ошибке:
-        // $this->markAsFailed($batch, $shippingId);
-
+        $orders = $batch->getArguments()['orders'] ?? [];
+        $process->initialize(count($orders));
+        if ($orders !== []) {
+            $shippingId = (string) $this->createShipping($batch);
+            try {
+                $this->addOrders($batch, $shippingId, $orders);
+                $this->markAsExported($batch, $shippingId, count($orders));
+            } catch (\Throwable $error) {
+                $this->markAsFailed($batch, $shippingId);
+                throw $error;
+            }
+            foreach ($orders as $order) {
+                $process->handle();
+            }
+        }
         $process->finish(true);
         $process->save();
     }
@@ -382,7 +403,6 @@ $application->run();
 use SalesRender\Plugin\Core\Logistic\Factories\ConsoleAppFactory;
 
 require __DIR__ . '/vendor/autoload.php';
-require __DIR__ . '/bootstrap.php';
 
 $factory = new ConsoleAppFactory();
 $application = $factory->build();
@@ -391,9 +411,18 @@ $application->run();
 
 ### Шаг 5: Развёртывание
 
-1. Укажите document root веб-сервера на директорию `public/`
-2. Убедитесь, что директория `db/` доступна для записи (для SQLite)
-3. Добавьте cron-задачу: `* * * * * php /path/to/console.php cron`
+Создайте `.env` в корне проекта и укажите публичный URL плагина.
+
+```env
+LV_PLUGIN_DEBUG=0
+LV_PLUGIN_PHP_BINARY=php
+LV_PLUGIN_QUEUE_LIMIT=1
+LV_PLUGIN_SELF_URI=https://my-plugin.example.com/
+```
+
+1. Укажите `public/` как корневой каталог сайта и поместите иконку плагина 128×128 в `public/icon.png`.
+2. Разрешите запись в `db/` и `runtime/` и выполните `php console.php db:create-tables`.
+3. Добавьте в crontab строку `* * * * * php /path/to/console.php cron:run`.
 
 ## HTTP-маршруты
 
@@ -401,16 +430,18 @@ $application->run();
 
 | Метод | Путь | Описание |
 |-------|------|----------|
-| POST | `/protected/info` | Информация о плагине |
-| POST | `/protected/settings` | Получение/сохранение настроек |
-| POST | `/protected/registration` | Регистрация плагина |
+| GET | `/info` | Информация о плагине |
+| PUT | `/registration` | Регистрация плагина |
+| GET | `/protected/forms/settings` | Форма настроек |
+| GET, PUT | `/protected/data/settings` | Получение и сохранение настроек |
+| POST | `/protected/geocoder/handle` | Геокодирование |
 
 ### Накладные (Waybill)
 
 | Метод | Путь | Описание |
 |-------|------|----------|
 | GET | `/protected/forms/waybill` | Получение определения формы накладной |
-| POST | `/protected/forms/waybill` | Отправка данных формы накладной |
+| PUT | `/protected/data/waybill` | Отправка данных формы накладной |
 
 Endpoint накладной валидирует данные формы через зарегистрированную форму `WaybillContainer`, затем вызывает реализацию `WaybillHandlerInterface`. Ответ включает подписанный JWT-токен с логистическими данными, адрес, информацию о накладной и начальный статус.
 
@@ -426,8 +457,11 @@ Endpoint накладной валидирует данные формы чер�
 
 | Метод | Путь | Описание |
 |-------|------|----------|
-| POST | `/protected/batch/{number}` | Получение определения batch-формы |
-| POST | `/protected/batch/handle` | Запуск пакетной обработки |
+| POST | `/protected/batch/prepare` | Подготовка пакета |
+| GET | `/protected/forms/batch/{number}` | Получение формы шага |
+| PUT | `/protected/data/batch/{number}` | Сохранение параметров |
+| POST | `/protected/batch/run` | Запуск обработки |
+| GET | `/process?id={id}` | Состояние процесса |
 
 ### Маршруты Special Request
 
@@ -435,22 +469,23 @@ Endpoint накладной валидирует данные формы чер�
 
 | Метод | Путь | Описание |
 |-------|------|----------|
-| POST | `/protected/special-request/shippingCancel` | Отмена отгрузки |
-| POST | `/protected/special-request/removeOrders` | Удаление заказов из отгрузки |
+| POST | `/special/shippingCancel` | Отмена отгрузки |
+| POST | `/special/removeOrders` | Удаление заказов из отгрузки |
 
 **Режим fulfillment:**
 
 | Метод | Путь | Описание |
 |-------|------|----------|
-| POST | `/protected/special-request/ffSync` | Синхронизация заказа с системой фулфилмента |
+| POST | `/special/ffSync` | Синхронизация заказа с системой фулфилмента |
 
 ## CLI-команды
 
 | Команда | Описание |
 |---------|----------|
-| `cron` | Запуск плановых cron-задач |
-| `special-request:send` | Обработка очереди special requests |
-| `db:migrate` | Выполнение миграций базы данных |
+| `cron:run` | Запуск плановых cron-задач |
+| `specialRequest:queue` | Обработка очереди special requests |
+| `db:create-tables` | Создание таблиц базы данных |
+| `batch:queue` | Обработка очереди пакетов |
 | `batch:handle` | Запуск пакетной обработки (внутренняя команда) |
 | `fulfillment:sync {selectWithinHours} [-o\|--outdatedOnly]` | Синхронизация привязок фулфилмента |
 
@@ -793,10 +828,10 @@ Trait, предоставляющий функциональность блок�
 
 | Пакет | Версия | Назначение |
 |-------|--------|------------|
-| [`salesrender/plugin-core`](https://github.com/SalesRender/plugin-core) | ^0.4.0 | Базовый фреймворк плагинов |
-| [`salesrender/plugin-core-geocoder`](https://github.com/SalesRender/plugin-core-geocoder) | ^0.3.0 | Поддержка геокодирования |
-| [`salesrender/plugin-component-logistic`](https://github.com/SalesRender/plugin-component-logistic) | ^2.1.0 | Модели данных логистики (Waybill, LogisticStatus с порядковым `index` статуса, Logistic и др.) |
-| [`salesrender/plugin-component-purpose`](https://github.com/SalesRender/plugin-component-purpose) | ^2.0 | Определения типов плагинов (`LogisticPluginClass`) |
+| [`salesrender/plugin-core`](https://github.com/SalesRender/plugin-core) | ^1.0 | Базовый фреймворк плагинов |
+| [`salesrender/plugin-core-geocoder`](https://github.com/SalesRender/plugin-core-geocoder) | ^1.0 | Поддержка геокодирования |
+| [`salesrender/plugin-component-logistic`](https://github.com/SalesRender/plugin-component-logistic) | ^3.1 | Модели данных логистики (Waybill, LogisticStatus с порядковым `index` статуса, Logistic и др.) |
+| [`salesrender/plugin-component-purpose`](https://github.com/SalesRender/plugin-component-purpose) | ^3.0 | Определения типов плагинов (`LogisticPluginClass`) |
 | `xakepehok/array-to-uuid-helper` | ^0.1.0 | Генерация UUID из массивов (для обнаружения изменений в привязках) |
 
 ## Смотрите также

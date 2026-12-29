@@ -2,111 +2,31 @@
 
 namespace SalesRender\Components\Track;
 
-use Lcobucci\JWT\Parser;
-use Medoo\Medoo;
-use ReflectionClass;
-use ReflectionProperty;
-use SalesRender\Helpers\LogisticTestCase;
-use SalesRender\Plugin\Components\Access\Registration\Registration;
+use Lcobucci\JWT\Encoding\JoseEncoder;
+use Lcobucci\JWT\Token\Parser;
+use SalesRender\Helpers\RegisteredPluginTestCase;
 use SalesRender\Plugin\Components\Db\Components\Connector;
-use SalesRender\Plugin\Components\Db\Components\PluginReference;
-use SalesRender\Plugin\Components\Info\Developer;
-use SalesRender\Plugin\Components\Info\Info;
-use SalesRender\Plugin\Components\Info\PluginType;
 use SalesRender\Plugin\Components\Logistic\LogisticStatus;
 use SalesRender\Plugin\Components\Logistic\Waybill\Waybill;
 use SalesRender\Plugin\Core\Logistic\Components\Track\Track;
 use SalesRender\Plugin\Core\Logistic\Helpers\LogisticHelper;
 
-class TrackIndexTest extends LogisticTestCase
+class TrackIndexTest extends RegisteredPluginTestCase
 {
-    private const REFERENCE = ['companyId' => '1', 'alias' => 'logistic', 'id' => '1'];
-
     private Track $track;
-
-    public static function setUpBeforeClass(): void
-    {
-        parent::setUpBeforeClass();
-
-        Connector::config(new Medoo([
-            'database_type' => 'sqlite',
-            'database_file' => __DIR__ . '/../../../testDB.db'
-        ]));
-        Connector::setReference(new PluginReference(
-            self::REFERENCE['companyId'],
-            self::REFERENCE['alias'],
-            self::REFERENCE['id']
-        ));
-
-        self::createTableIfNotExists(Registration::tableName(), implode(', ', [
-            'id VARCHAR(255) NOT NULL PRIMARY KEY',
-            'companyId INT NOT NULL',
-            'pluginAlias VARCHAR(255) NOT NULL',
-            'pluginId INT NOT NULL',
-            'registeredAt INT NOT NULL',
-            'HPT VARCHAR(512) NOT NULL',
-            'country CHAR(2) NOT NULL',
-            'currency CHAR(3) NOT NULL',
-            'clusterUri VARCHAR(512) NOT NULL',
-        ]));
-
-        self::createTableIfNotExists('SpecialRequestTask', implode(', ', [
-            'id VARCHAR(255) NOT NULL PRIMARY KEY',
-            'companyId VARCHAR(255)',
-            'pluginAlias VARCHAR(255)',
-            'pluginId VARCHAR(255)',
-            'createdAt INT NOT NULL',
-            'attemptLastTime INT',
-            'attemptNumber INT NOT NULL',
-            'attemptLimit INT NOT NULL',
-            'attemptInterval INT NOT NULL',
-            'attemptLog VARCHAR(500)',
-            'request MEDIUMTEXT NOT NULL',
-            'httpTimeout INT NOT NULL',
-        ]));
-
-        $_ENV['LV_PLUGIN_SELF_URI'] = 'https://plugin.example.com';
-
-        Info::config(
-            new PluginType(PluginType::LOGISTIC),
-            'Test plugin',
-            'Test plugin description',
-            ['class' => 'delivery'],
-            new Developer('Test', 'test@example.com', 'example.com')
-        );
-
-        self::saveRegistration();
-    }
-
-    public static function tearDownAfterClass(): void
-    {
-        Connector::db()->exec('DROP TABLE IF EXISTS `' . Registration::tableName() . '`');
-        Connector::db()->exec('DROP TABLE IF EXISTS `SpecialRequestTask`');
-        parent::tearDownAfterClass();
-    }
 
     protected function setUp(): void
     {
+        parent::setUp();
         LogisticHelper::config(true);
 
         $this->track = new Track(
-            new PluginReference(self::REFERENCE['companyId'], self::REFERENCE['alias'], self::REFERENCE['id']),
+            Connector::getReference(),
             new Waybill(new \SalesRender\Plugin\Components\Logistic\Waybill\Track('123456'), 100),
             'shipping-index-test',
-            'order-index-test-' . uniqid()
+            'order-index-test'
         );
         $this->track->save();
-    }
-
-    protected function tearDown(): void
-    {
-        $this->track->delete();
-        Connector::db()->delete('SpecialRequestTask', [
-            'companyId' => self::REFERENCE['companyId'],
-            'pluginAlias' => self::REFERENCE['alias'],
-            'pluginId' => self::REFERENCE['id'],
-        ]);
-        parent::tearDown();
     }
 
     public function testWithIndexDoesNotChangeHash(): void
@@ -194,9 +114,9 @@ class TrackIndexTest extends LogisticTestCase
             ];
         }
         Connector::db()->update('tracks', ['statuses' => json_encode($legacy)], [
-            'companyId' => self::REFERENCE['companyId'],
-            'pluginAlias' => self::REFERENCE['alias'],
-            'pluginId' => self::REFERENCE['id'],
+            'companyId' => Connector::getReference()->getCompanyId(),
+            'pluginAlias' => Connector::getReference()->getAlias(),
+            'pluginId' => Connector::getReference()->getId(),
             'id' => $this->track->getId(),
         ]);
 
@@ -215,39 +135,16 @@ class TrackIndexTest extends LogisticTestCase
             'ORDER' => ['createdAt' => 'ASC'],
         ]);
 
+        $parser = new Parser(new JoseEncoder());
         $bodies = [];
         foreach ($rows as $row) {
             $requestData = json_decode($row['request'], true);
-            $body = json_decode(json_encode((new Parser())->parse($requestData['body'])->getClaim('body')), true);
+            $body = $parser->parse($requestData['body'])->claims()->get('body');
             if ($body['orderId'] === $this->track->getId()) {
                 $bodies[] = $body;
             }
         }
 
         return $bodies;
-    }
-
-    private static function createTableIfNotExists(string $table, string $columns): void
-    {
-        Connector::db()->exec("CREATE TABLE IF NOT EXISTS `{$table}` ({$columns})");
-    }
-
-    private static function saveRegistration(): void
-    {
-        $registration = (new ReflectionClass(Registration::class))->newInstanceWithoutConstructor();
-
-        foreach ([
-            'registeredAt' => time(),
-            'HPT' => 'test-hpt-secret',
-            'clusterUri' => 'https://cluster.example.com',
-            'country' => 'RU',
-            'currency' => 'RUB',
-        ] as $property => $value) {
-            $reflectionProperty = new ReflectionProperty(Registration::class, $property);
-            $reflectionProperty->setAccessible(true);
-            $reflectionProperty->setValue($registration, $value);
-        }
-
-        $registration->save();
     }
 }

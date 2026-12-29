@@ -127,7 +127,7 @@ final class Binding extends Model implements SinglePluginModelInterface
         $request = new SpecialRequest(
             'PUT',
             $uri,
-            (string)$jwt,
+            $jwt->toString(),
             time() + 24 * 60 * 60,
             202,
             [421]

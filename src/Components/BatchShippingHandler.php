@@ -29,21 +29,26 @@ abstract class BatchShippingHandler implements BatchHandlerInterface
         $this->lockId = UuidHelper::getUuid();
     }
 
+    private function getShippingUri(Batch $batch): Path
+    {
+        $token = $batch->getToken();
+        return (new Path($token->getBackendUri()))
+            ->down('companies')
+            ->down($token->getCompanyId())
+            ->down('CRM/plugin/logistic/shipping');
+    }
+
     protected function createShipping(Batch $batch, $removeOnCancelFields = []): int
     {
         $batch->getApiClient()::$lockId = $this->lockId;
 
-        $token = $batch->getToken()->getInputToken();
-        $uri = (new Path($token->getClaim('iss')))
-            ->down('companies')
-            ->down($token->getClaim('cid'))
-            ->down('CRM/plugin/logistic/shipping');
+        $uri = $this->getShippingUri($batch);
 
         $response = Guzzle::getInstance()->post(
             (string)$uri,
             [
                 'headers' => [
-                    'X-PLUGIN-TOKEN' => (string)$batch->getToken()->getOutputToken(),
+                    'X-PLUGIN-TOKEN' => $batch->getToken()->getOutputToken()->toString(),
                 ],
                 'json' => [
                     'lockId' => $this->lockId,
@@ -75,11 +80,7 @@ abstract class BatchShippingHandler implements BatchHandlerInterface
     protected function addOrders(Batch $batch, string $shippingId, array $orders): ResponseInterface
     {
         $batch->getApiClient()::$lockId = $this->lockId;
-        $inputToken = $batch->getToken()->getInputToken();
-        $uri = (new Path($inputToken->getClaim('iss')))
-            ->down('companies')
-            ->down($inputToken->getClaim('cid'))
-            ->down('CRM/plugin/logistic/shipping')
+        $uri = $this->getShippingUri($batch)
             ->down($shippingId)
             ->down('orders');
 
@@ -105,11 +106,7 @@ abstract class BatchShippingHandler implements BatchHandlerInterface
     protected function markAsExported(Batch $batch, string $shippingId, int $ordersCount): ResponseInterface
     {
         $batch->getApiClient()::$lockId = $this->lockId;
-        $inputToken = $batch->getToken()->getInputToken();
-        $uri = (new Path($inputToken->getClaim('iss')))
-            ->down('companies')
-            ->down($inputToken->getClaim('cid'))
-            ->down('CRM/plugin/logistic/shipping')
+        $uri = $this->getShippingUri($batch)
             ->down($shippingId)
             ->down('status/exported');
 
@@ -134,11 +131,7 @@ abstract class BatchShippingHandler implements BatchHandlerInterface
     protected function markAsFailed(Batch $batch, string $shippingId): ResponseInterface
     {
         $batch->getApiClient()::$lockId = $this->lockId;
-        $inputToken = $batch->getToken()->getInputToken();
-        $uri = (new Path($inputToken->getClaim('iss')))
-            ->down('companies')
-            ->down($inputToken->getClaim('cid'))
-            ->down('CRM/plugin/logistic/shipping')
+        $uri = $this->getShippingUri($batch)
             ->down($shippingId)
             ->down('status/failed');
 
@@ -163,11 +156,7 @@ abstract class BatchShippingHandler implements BatchHandlerInterface
     protected function addShippingAttachments(Batch $batch, string $shippingId, ShippingAttachment ...$shippingAttachment): ResponseInterface
     {
         $batch->getApiClient()::$lockId = $this->lockId;
-        $inputToken = $batch->getToken()->getInputToken();
-        $uri = (new Path($inputToken->getClaim('iss')))
-            ->down('companies')
-            ->down($inputToken->getClaim('cid'))
-            ->down('CRM/plugin/logistic/shipping')
+        $uri = $this->getShippingUri($batch)
             ->down($shippingId)
             ->down('attachments/add');
 

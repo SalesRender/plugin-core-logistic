@@ -307,7 +307,7 @@ class Track extends Model implements PluginModelInterface
         $request = new SpecialRequest(
             'PATCH',
             $uri,
-            (string)$jwt,
+            $jwt->toString(),
             time() + 24 * 60 * 60,
             202,
             [410], //410 - logistic removed from order

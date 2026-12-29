@@ -47,7 +47,7 @@ class WaybillHandlerAction implements ActionInterface
         ], 60 * 60 * 6);
 
         return $response->withJson([
-            'logistic' => (string) $logistic,
+            'logistic' => $logistic->toString(),
             'address' => $waybillResponse->address,
             'waybill' => $waybillResponse->logistic->getWaybill(),
             'status' => [

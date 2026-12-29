@@ -3,6 +3,7 @@
 namespace SalesRender\Services;
 
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use SalesRender\Helpers\LogisticTestCase;
 use SalesRender\Plugin\Components\Logistic\Exceptions\LogisticStatusTooLongException;
 use SalesRender\Plugin\Components\Logistic\LogisticStatus;
@@ -23,7 +24,7 @@ class LogisticStatusesResolverServiceTest extends LogisticTestCase
         $this->track->shouldAllowMockingProtectedMethods()->shouldReceive('createNotification')->andReturnNull();
     }
 
-    public function getGetNextStatusForNotifyDataProvider(): array
+    public static function getGetNextStatusForNotifyDataProvider(): array
     {
         return [
             [
@@ -104,8 +105,8 @@ class LogisticStatusesResolverServiceTest extends LogisticTestCase
      * @throws LogisticStatusTooLongException
      * @throws OutOfEnumException
      * @throws TrackException
-     * @dataProvider getGetNextStatusForNotifyDataProvider
      */
+    #[DataProvider('getGetNextStatusForNotifyDataProvider')]
     public function testGetNextStatusForNotify(array $statuses, array $sentStatuses, ?LogisticStatus $expected): void
     {
         $this->track->setStatuses($statuses);
@@ -122,7 +123,7 @@ class LogisticStatusesResolverServiceTest extends LogisticTestCase
         }
     }
 
-    public function getStatusesForSortDataProvider(): array
+    public static function getStatusesForSortDataProvider(): array
     {
         return [
             [
@@ -199,8 +200,8 @@ class LogisticStatusesResolverServiceTest extends LogisticTestCase
      * @throws LogisticStatusTooLongException
      * @throws OutOfEnumException
      * @throws TrackException
-     * @dataProvider getStatusesForSortDataProvider
      */
+    #[DataProvider('getStatusesForSortDataProvider')]
     public function testSort(array $statuses, array $expected): void
     {
         $this->track->setStatuses($statuses);
@@ -209,7 +210,7 @@ class LogisticStatusesResolverServiceTest extends LogisticTestCase
         $this->assertEquals($expected, $service->sort());
     }
 
-    public function getNotSortedStatusesDataProvider(): array
+    public static function getNotSortedStatusesDataProvider(): array
     {
         return [
             [
@@ -240,10 +241,8 @@ class LogisticStatusesResolverServiceTest extends LogisticTestCase
         ];
     }
 
-    /**
-     * @dataProvider getNotSortedStatusesDataProvider
-     */
-    public function testNotSort(array $statuses, array $expected)
+    #[DataProvider('getNotSortedStatusesDataProvider')]
+    public function testNotSort(array $statuses, array $expected): void
     {
         LogisticHelper::config(false);
 

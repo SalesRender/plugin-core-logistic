@@ -14,8 +14,8 @@ class FindForTrackingTest extends LogisticTestCase
     {
         parent::setUpBeforeClass();
         Connector::config(new Medoo([
-            'database_type' => 'sqlite',
-            'database_file' => __DIR__ . '/../../../testDB.db'
+            'type' => 'sqlite',
+            'database' => __DIR__ . '/../../../testDB.db'
         ]));
 
         Connector::setReference(new PluginReference(1, 'logistic', 1));

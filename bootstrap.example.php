@@ -9,7 +9,6 @@ use Medoo\Medoo;
 use SalesRender\Plugin\Components\Batch\BatchContainer;
 use SalesRender\Plugin\Components\Db\Components\Connector;
 use SalesRender\Plugin\Components\Form\Autocomplete\AutocompleteRegistry;
-use SalesRender\Plugin\Components\Form\Form;
 use SalesRender\Plugin\Components\Form\TableView\TablePreviewRegistry;
 use SalesRender\Plugin\Components\Info\Developer;
 use SalesRender\Plugin\Components\Info\Info;
@@ -21,37 +20,47 @@ use SalesRender\Plugin\Components\Translations\Translator;
 use SalesRender\Plugin\Core\Actions\Upload\LocalUploadAction;
 use SalesRender\Plugin\Core\Actions\Upload\UploadersContainer;
 use SalesRender\Plugin\Core\Logistic\Components\Actions\Shipping\ShippingContainer;
-use SalesRender\Plugin\Core\Logistic\Components\BatchShippingHandler;
 use SalesRender\Plugin\Core\Logistic\Components\Fulfillment\FulfillmentContainer;
 use SalesRender\Plugin\Core\Logistic\Components\Waybill\WaybillContainer;
-use SalesRender\Plugin\Core\Logistic\Components\Waybill\WaybillHandlerInterface;
-use XAKEPEHOK\Path\Path;
+use SalesRender\Plugin\Core\Logistic\Helpers\LogisticHelper;
+use YourVendor\Plugin\Logistic\YourProvider\Actions\CancelAction;
+use YourVendor\Plugin\Logistic\YourProvider\Actions\RemoveOrdersAction;
+use YourVendor\Plugin\Logistic\YourProvider\Batch\Batch_1;
+use YourVendor\Plugin\Logistic\YourProvider\Batch\BatchFulfillmentHandler;
+use YourVendor\Plugin\Logistic\YourProvider\Batch\BatchShippingHandler;
+use YourVendor\Plugin\Logistic\YourProvider\Fulfillment\BindingHandler;
+use YourVendor\Plugin\Logistic\YourProvider\Fulfillment\RemoveHandler;
+use YourVendor\Plugin\Logistic\YourProvider\Fulfillment\SyncHandler;
+use YourVendor\Plugin\Logistic\YourProvider\Settings\SettingsForm;
+use YourVendor\Plugin\Logistic\YourProvider\Waybill\WaybillForm;
+use YourVendor\Plugin\Logistic\YourProvider\Waybill\WaybillHandler;
 
-# 1. Configure DB (for SQLite *.db file and parent directory should be writable)
+// Replace YourVendor classes with your plugin's forms and handlers for the selected mode.
+# 1. Configure DB (the SQLite file and its parent directory must be writable)
 Connector::config(new Medoo([
-    'database_type' => 'sqlite',
-    'database_file' => Path::root()->down('db/database.db')
+    'type' => 'sqlite',
+    'database' => __DIR__ . '/db/database.db',
 ]));
 
 # 2. Set plugin default language
 Translator::config('ru_RU');
 
-# 3. Set permitted file extensions (* for any ext) and max sizes (in bytes). Pass empty array for disable file uploading
+# 3. Configure permitted file extensions and maximum sizes in bytes.
 UploadersContainer::addDefaultUploader(new LocalUploadAction([
     'jpg' => 100 * 1024,       //Max 100 KB for *.jpg file
     'zip' => 10 * 1024 * 1024, //Max 10 MB for *.zip archive
 ]));
 
-# 4. Configure info about plugin
+# 4. Use CLASS_FULFILLMENT instead of CLASS_DELIVERY for a fulfillment plugin.
 Info::config(
-    new PluginType(PluginType::MACROS),
+    new PluginType(PluginType::LOGISTIC),
     fn() => Translator::get('info', 'Plugin name'),
     fn() => Translator::get('info', 'Plugin markdown description'),
     [
         "class" => LogisticPluginClass::CLASS_DELIVERY,
-        "entity" => PluginEntity::ENTITY_UNSPECIFIED,
+        "entity" => PluginEntity::ENTITY_ORDER,
         "country" => "RU",
-        "codename" => "DPD",
+        "codename" => "SR_LOGISTIC_YOUR_PROVIDER",
         "geocoder" => false,
     ],
     new Developer(
@@ -62,9 +71,9 @@ Info::config(
 );
 
 # 5. Configure settings form
-Settings::setForm(fn(array $context) => new Form($context));
+Settings::setForm(fn() => new SettingsForm());
 
-# 6. Configure form autocompletes (or remove this block if dont used)
+# 6. Configure form autocompletes if needed
 AutocompleteRegistry::config(function (string $name) {
 //    switch ($name) {
 //        case 'status': return new StatusAutocomplete();
@@ -73,7 +82,7 @@ AutocompleteRegistry::config(function (string $name) {
 //    }
 });
 
-# 7. Configure form autocompletes (or remove this block if dont used)
+# 7. Configure table previews if needed
 TablePreviewRegistry::config(function (string $name) {
 //    switch ($name) {
 //        case 'excel': return new ExcelTablePreview();
@@ -82,33 +91,21 @@ TablePreviewRegistry::config(function (string $name) {
 //    }
 });
 
-# 8. Configure batch forms and handler (or remove this block if dont used)
+# 8. Configure batch forms and handler
 BatchContainer::config(
-    function (int $number, array $context) {
-//    switch ($number) {
-//        case 1: return new Form($context);
-//        case 2: return new Form($context);
-//        case 3: return new Form($context);
-//        default: return null;
-//    }
-    },
-    new BatchShippingHandler()
+    static fn(int $number) => $number === 1 ? new Batch_1() : null,
+    LogisticHelper::isFulfillment() ? new BatchFulfillmentHandler() : new BatchShippingHandler()
 );
 
 # 9. Configure waybill form and handler
 WaybillContainer::config(
-    fn(array $context) => new WaybillForm($context),
-    new WaybillHandlerInterface()
+    fn() => new WaybillForm(),
+    new WaybillHandler()
 );
 
-# 10. Configure shipping cancel action (only for delivery plugins)
-ShippingContainer::config(
-    new ShippingCancelAction(),
-    new RemoveOrdersAction(),
-);
-
-# 11. Configure fulfillment sync action
-FulfillmentContainer::config(
-    new FulfillmentBindingHandlerInterface(),
-    new FulfillmentSyncHandlerInterface()
-);
+# 10. Register only the handlers for the selected mode
+if (LogisticHelper::isFulfillment()) {
+    FulfillmentContainer::config(new BindingHandler(), new SyncHandler(), new RemoveHandler());
+} else {
+    ShippingContainer::config(new CancelAction(), new RemoveOrdersAction());
+}

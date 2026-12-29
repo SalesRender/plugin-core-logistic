@@ -56,7 +56,7 @@ class SyncAction extends SpecialRequestAction
 
         $apiClient = new ApiClient(
             $body['endpoint'],
-            (new GraphqlInputToken($body['token']))->getOutputToken(),
+            (new GraphqlInputToken($body['token']))->getOutputToken()->toString(),
         );
 
         $iterator = new OrderFetcherIterator(
@@ -101,7 +101,7 @@ class SyncAction extends SpecialRequestAction
         $request = new SpecialRequest(
             'PUT',
             $uri,
-            (string)$jwt,
+            $jwt->toString(),
             time() + 30 * 60,
             202,
         );

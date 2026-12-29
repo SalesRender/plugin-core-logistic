@@ -23,17 +23,17 @@ abstract class BatchFulfillmentHandler implements BatchHandlerInterface
     public function updateLogistic(Batch $batch, string $orderId, Waybill $waybill): ResponseInterface
     {
         $batch->getApiClient()::$lockId = $this->lockId;
-        $inputToken = $batch->getToken()->getInputToken();
-        $uri = (new Path($inputToken->getClaim('iss')))
+        $inputToken = $batch->getToken();
+        $uri = (new Path($inputToken->getBackendUri()))
             ->down('companies')
-            ->down($inputToken->getClaim('cid'))
+            ->down($inputToken->getCompanyId())
             ->down('CRM/plugin/logistic/fulfillment');
 
         return Guzzle::getInstance()->put(
             (string)$uri,
             [
                 'headers' => [
-                    'X-PLUGIN-TOKEN' => (string)$batch->getToken()->getOutputToken(),
+                    'X-PLUGIN-TOKEN' => $inputToken->getOutputToken()->toString(),
                 ],
                 'json' => [
                     'lockId' => $this->lockId,

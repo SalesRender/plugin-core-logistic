@@ -1,14 +1,14 @@
-FROM disami115/lv-php-cli:7.4
+FROM php:8.4-cli
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git unzip libicu-dev libsqlite3-dev libzip-dev libonig-dev \
+        libfreetype6-dev libjpeg62-turbo-dev libpng-dev \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-install -j2 pdo_sqlite mbstring zip bcmath intl gd sockets \
+    && rm -rf /var/lib/apt/lists/* \
+    && mv "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini"
+
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 COPY ./php/php-cli.ini ${PHP_INI_DIR}/conf.d/php-cli.ini
-COPY ./php/composer.bash /tmp/composer.bash
 
 WORKDIR /app
-
-RUN mv "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini" \
-    && apt-get install -y libfreetype6-dev libjpeg62-turbo-dev libpng-dev \
-    && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install gd \
-    && docker-php-ext-install sockets \
-    && docker-php-ext-enable gd sockets \
-    && bash /tmp/composer.bash

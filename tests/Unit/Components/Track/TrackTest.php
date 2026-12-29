@@ -4,6 +4,7 @@ namespace SalesRender\Components\Track;
 
 use DateTimeImmutable;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use SalesRender\Helpers\LogisticTestCase;
 use SalesRender\Plugin\Components\Db\Components\PluginReference;
 use SalesRender\Plugin\Components\Logistic\Exceptions\LogisticStatusTooLongException;
@@ -126,7 +127,7 @@ class TrackTest extends LogisticTestCase
         $this->assertSame('track22', $this->track->getTrack());
     }
 
-    public function addStatusDataProvider(): array
+    public static function addStatusDataProvider(): array
     {
         return [
             [
@@ -178,8 +179,8 @@ class TrackTest extends LogisticTestCase
      * @throws LogisticStatusTooLongException
      * @throws OutOfEnumException
      * @throws TrackException
-     * @dataProvider addStatusDataProvider
      */
+    #[DataProvider('addStatusDataProvider')]
     public function testAddStatus(array $current, LogisticStatus $status, array $expected): void
     {
         $track = Mockery::mock(Track::class)->makePartial();
@@ -193,7 +194,7 @@ class TrackTest extends LogisticTestCase
         $this->assertEquals($expected, $track->getStatuses());
     }
 
-    public function mergeStatusesDataProvider(): array
+    public static function mergeStatusesDataProvider(): array
     {
         return [
             [
@@ -313,8 +314,8 @@ class TrackTest extends LogisticTestCase
      *
      * @throws LogisticStatusTooLongException
      * @throws OutOfEnumException
-     * @dataProvider mergeStatusesDataProvider
      */
+    #[DataProvider('mergeStatusesDataProvider')]
     public function testMergeStatuses(array $current, array $new, array $expected, bool $sortStatuses): void
     {
         LogisticHelper::config($sortStatuses);
